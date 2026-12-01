@@ -1,3 +1,8 @@
 __pycache__/
 *.pyc
 /runs/
+
+# 运行时录包不提交
+runs/**/replay_results*/
+runs/task04/a_*/bag/
+runs/task04/b_*/bag/
