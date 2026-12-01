@@ -1,0 +1,7 @@
+# 任务二补充验证：省略 minimum_fill 的调试配置，证明默认值回退到 0.58
+detector:
+  ros__parameters:
+    hsv_low: [0, 65, 45]
+    hsv_high: [16, 255, 255]
+    minimum_radius: 7.0
+    maximum_radius_fraction: 0.13
