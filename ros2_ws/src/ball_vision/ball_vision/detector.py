@@ -1,3 +1,10 @@
+"""检测节点：读原图、找球、发 /ball/detection。
+
+任务四的策略差异全在 pending_policy 上：
+  inline —— 收到就处理，不排队（默认）
+  fifo   —— 排队按序处理，最多 10 个待处理帧，满员时丢最旧（仓库基线）
+  latest —— 只保留最新待处理帧，新帧直接顶掉没来得及处理的旧帧
+"""
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 from time import perf_counter, sleep
@@ -31,8 +38,9 @@ class Detector(Node):
         defaults = {p.name: p.value for p in self.get_parameters([
             "hsv_low", "hsv_high", "minimum_fill", "minimum_radius", "maximum_radius_fraction",
         ])}
-        if self.policy not in ("inline", "fifo") or depth < 1:
-            raise ValueError("Expected a positive subscription depth and inline or fifo.")
+        # 启动即自检：策略名不对或深度非法直接拒跑，避免带着错配置空转
+        if self.policy not in ("inline", "fifo", "latest") or depth < 1:
+            raise ValueError("Expected a positive subscription depth and inline, fifo or latest.")
         self.get_logger().info(f"Effective minimum_fill={defaults['minimum_fill']}")
         self.thresholds = defaults
         self.add_on_set_parameters_callback(self.validate)
@@ -44,7 +52,8 @@ class Detector(Node):
         self.stop = Event()
         self.worker = None
         if self.policy != "inline":
-            self.pending = Queue(maxsize=10)
+            # fifo 保留 10 个待处理帧；latest 只留 1 个——新帧永远顶掉旧帧
+            self.pending = Queue(maxsize=1 if self.policy == "latest" else 10)
             self.worker = Thread(target=self.drain, name="detection-worker", daemon=True)
             self.worker.start()
         self.create_subscription(Image, "/camera/image_raw", self.receive, image_qos(depth))
@@ -73,6 +82,7 @@ class Detector(Node):
         try:
             self.pending.put_nowait((msg, queued_ns))
         except Full:
+            # 满员：把最旧的挤出去再放新帧。latest 队列深度 1，等价于"只保留最新帧"
             try:
                 self.pending.get_nowait()
             except Empty:
@@ -93,7 +103,7 @@ class Detector(Node):
         frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
         ball = detect_ball(frame, **self.thresholds)
         output = Detection2DArray()
-        output.header = msg.header
+        output.header = msg.header  # 时间戳与坐标系照抄源图，供图与结果一一配对
         if ball is not None:
             det = Detection2D()
             det.header = msg.header
