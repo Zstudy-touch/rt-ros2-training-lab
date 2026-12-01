@@ -15,6 +15,11 @@
 frame_id=camera_optical_frame）。回放保留录包历史时间戳，配对仍用它；回放模式
 `use_live_age=false` 关闭实时年龄判定。
 
+## 录制时序（重要）
+先起 `ros2 bag record`，等日志出现 `Subscribed to topic '/ball/detection'` 再放流；
+放流用 0.25 倍速单次回放（rate:=0.25 loop:=false）。1 倍速下录包未就绪就放流，
+曾丢前 48 帧；按此时序重跑得 116/116 全配对。完整命令见 README 任务一。
+
 ## 回放核对（compare_replay.py，参考录包 vs 重生成包）
 - 按时间戳配对成功：116 帧
 - 未配对：0（原图有但重生成缺 0；重生成有但原图缺 0）

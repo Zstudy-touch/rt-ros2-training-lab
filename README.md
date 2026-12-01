@@ -22,21 +22,38 @@ source ros2_ws/install/setup.bash
 ```bash
 # 视频模式：video_source 发原图，时间戳取当前时钟
 ros2 launch ball_vision ball_pipeline.launch.py video:="$PWD/assets/clip_a.mp4"
-
-# 回放模式：ros2 bag play 只放 /camera/image_raw，保留录包历史时间戳
-ros2 launch ball_vision ball_pipeline.launch.py bag:="$PWD/assets/reference_bag" rate:=1.0 use_live_age:=false
 ```
 
+回放模式分三步做，关键是**录包订阅就绪之后才开始放流**：
+
+```bash
+# 第 1 步：先起录包（只录重生成的检测结果）
+ros2 bag record -s mcap -o runs/replay_results /ball/detection
+
+# 第 2 步：等录包就绪。录包日志出现下面这行才允许放流：
+#   Subscribed to topic '/ball/detection'
+# 就绪前放流的帧录不进去——1 倍速时曾因此丢过前 48 帧。
+
+# 第 3 步：录包就绪后，在另一个终端单次回放（0.25 倍速、不循环）
+ros2 launch ball_vision ball_pipeline.launch.py \
+  bag:="$PWD/assets/reference_bag" rate:=0.25 loop:=false use_live_age:=false
+
+# 第 4 步：回放结束（bag play 退出）后 Ctrl+C 停录包，再比对
+python3 ros2_ws/scripts/compare_replay.py assets/reference_bag runs/replay_results
+```
+
+用 0.25 倍速单次回放的原因：倍率低一点留出录包写盘余量，`loop:=false` 保证每帧只发一次、时间戳不重复。按这个时序复跑，重算录包 116 条与参考录包 116/116 全配对。
+
 **配置**：两路共用 `config/debug.yaml`（或 `competition.yaml`），共用同一个 detector 节点。
-回放模式 `use_live_age=false`（历史时间戳不参与实时年龄判定）；launch 内置 `--delay 2` 等订阅握手。
+回放模式 `use_live_age=false`（历史时间戳不参与实时年龄判定）；launch 内置 `--delay 2` 作订阅握手保底，但它不能代替第 2 步的就绪判断。
 
 **结果文件**
-- 链路图：`runs/task01/task01_chain.png`
-- 三帧证据：`runs/task01/frames/frame_080.png / frame_094.png / frame_104.png`
-- 回放核对：`runs/task01/compare_replay2.txt`（另录包 `runs/task01/replay_results`）
-- 抽帧明细：`runs/task01/three_frames.txt`
+- 链路图（graphviz 原生渲染）：`runs/task01/native/video_graph.png / replay_graph.png`
+- 三帧证据（detector 自己发布的 debug 图）：`runs/task01/native/frame_080.png / frame_094.png / frame_104.png`
+- 三帧检测消息原文：`runs/task01/native/three_frames_native.txt`
+- 回放核对：`runs/task01/compare_replay3.txt`（重算录包 `runs/task01/replay_results`，录包就绪日志 `runs/task01/record3.log`）
 
-**结论**：116 帧全部按时间戳配对成功，空/非空不一致 0，最大坐标差 0 px。
+**结论**：按上述时序 116 帧全部按时间戳配对成功，未配对 0，空/非空不一致 0，最大坐标差 0 px。
 第 80 帧 1 个检测（球可见）、第 94 帧检测消息存在但 `detections` 为空（完全出画）、第 104 帧 1 个检测（重新入画）。
 
 ## 任务二　参数配置错误的检测与诊断
@@ -54,14 +71,23 @@ ros2 launch ball_vision ball_pipeline.launch.py video:="$PWD/assets/clip_a.mp4" 
 # 调试模式（允许默认值，启动日志打印实际生效值）
 ros2 launch ball_vision ball_pipeline.launch.py video:="$PWD/assets/clip_a.mp4" mode:=debug loop:=true fps:=5 trace_dir:="$PWD/runs/task02/trace_param"
 # 运行中改参：ros2 param set /detector minimum_fill 1.0
+
+# 默认值回退验证：用省略 minimum_fill 的配置，确认生效值来自代码默认值
+ros2 launch ball_vision ball_pipeline.launch.py video:="$PWD/assets/clip_a.mp4" \
+  mode:=debug config:="$PWD/cases/params/debug_defaults.yaml" fps:=10
 ```
 
 **配置**：比赛 `config/competition.yaml`（全显式）/ 调试 `config/debug.yaml`（允许缺省吃默认值）。
 校验逻辑在 `ball_vision/config_guard.py`，launch 启动前执行，有问题整条链路不起。
 
-**结果文件**：`runs/task02/wrong_node.log`、`wrong_type.log`、`explicit_ok.log`、`debug_default.log`、`param_compare.txt`。
+默认值回退的验证入口是 `cases/params/debug_defaults.yaml`——它显式写了 hsv 和半径参数、**唯独省略 minimum_fill**。
+`config/debug.yaml` 里写了 `minimum_fill: 0.58`，只看它启动日志里的 0.58 分不清是配置值还是默认值；
+用这份省略项配置启动，日志仍打印 `Effective minimum_fill=0.58`，才能确认是代码默认值回退。
+
+**结果文件**：`runs/task02/wrong_node.log`、`wrong_type.log`、`explicit_ok.log`、`debug_default.log`、`debug_defaults.log`、`param_compare.txt`。
 
 **结论**：节点名错配（old_detector→detector）和阈值类型错误（整数 1→应写 1.0）都被拦下且 0 节点启动；显式 0.58 正常启动。
+省略项配置启动日志 `Effective minimum_fill=0.58`，默认值回退确认。
 运行中改参后同一画面（循环第 80 帧 / 第 196 帧）检测行为从 `detections=1` 变为 `detections=0`。
 显式配置要求：比赛模式必须显式写出 `minimum_fill`（防默默用默认值上场）；调试模式允许缺省，但启动日志必须核对 `Effective minimum_fill=...`。
 
