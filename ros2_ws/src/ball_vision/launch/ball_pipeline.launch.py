@@ -54,7 +54,8 @@ def _pipeline(context, *args, **kwargs):
                 "defer_play:=true：播放器等着不起动。检测链路先跑起来，"
                 "等录包日志出现 Subscribed to topic '/ball/detection' 后，"
                 "再手动执行：ros2 bag play ", bag,
-                " --topics /camera/image_raw --rate ", LaunchConfiguration("rate"),
+                " --topics /camera/image_raw --rate 0.25 --delay 2",
+                "（rate 0.25 单次、delay 2 留 DDS 匹配余量，缺 delay 会丢开头帧）",
             ]))
         else:
             play = ["ros2", "bag", "play", bag,
