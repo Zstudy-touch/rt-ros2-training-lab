@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -47,13 +47,23 @@ def _pipeline(context, *args, **kwargs):
 
     # ---- 供图源：录包与视频互斥，保证每次只有一个原图发布者 ----
     if bag:
-        play = ["ros2", "bag", "play", bag,
-                "--topics", "/camera/image_raw",
-                "--rate", LaunchConfiguration("rate"),
-                "--delay", "2"]  # 先给 detector 2 秒订阅握手，避免开头帧丢检测
-        if _truthy(LaunchConfiguration("loop").perform(context)):
-            play.append("--loop")
-        actions.append(ExecuteProcess(cmd=play, output="screen", name="bag_play"))
+        if _truthy(LaunchConfiguration("defer_play").perform(context)):
+            # 供图者后起：检测链路先起来，录包才订阅得上 /ball/detection。
+            # 订阅就绪后由人工手动 ros2 bag play 开始供图，顺序不会颠倒。
+            actions.append(LogInfo(msg=[
+                "defer_play:=true：播放器等着不起动。检测链路先跑起来，"
+                "等录包日志出现 Subscribed to topic '/ball/detection' 后，"
+                "再手动执行：ros2 bag play ", bag,
+                " --topics /camera/image_raw --rate ", LaunchConfiguration("rate"),
+            ]))
+        else:
+            play = ["ros2", "bag", "play", bag,
+                    "--topics", "/camera/image_raw",
+                    "--rate", LaunchConfiguration("rate"),
+                    "--delay", "2"]  # 先给 detector 2 秒订阅握手，避免开头帧丢检测
+            if _truthy(LaunchConfiguration("loop").perform(context)):
+                play.append("--loop")
+            actions.append(ExecuteProcess(cmd=play, output="screen", name="bag_play"))
     else:
         actions.append(Node(
             package="ball_vision", executable="video_source", output="screen",
@@ -100,7 +110,7 @@ def generate_launch_description():
         "paused": "false", "loop": "true", "fps": "30.0", "trace_dir": "",
         "subscription_depth": "10", "pending_policy": "inline", "simulated_delay_ms": "0",
         "valid_age_ms": "100.0", "use_live_age": "auto", "snapshot_input": "false",
-        "snapshot_dir": "runs/snapshots", "review": "false",
+        "snapshot_dir": "runs/snapshots", "review": "false", "defer_play": "false",
     }
     return LaunchDescription([
         *[DeclareLaunchArgument(key, default_value=value) for key, value in args.items()],
