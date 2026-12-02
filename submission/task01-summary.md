@@ -16,9 +16,10 @@ frame_id=camera_optical_frame）。回放保留录包历史时间戳，配对仍
 `use_live_age=false` 关闭实时年龄判定。
 
 ## 录制时序（重要）
-先起 `ros2 bag record`，等日志出现 `Subscribed to topic '/ball/detection'` 再放流；
-放流用 0.25 倍速单次回放（rate:=0.25 loop:=false）。1 倍速下录包未就绪就放流，
-曾丢前 48 帧；按此时序重跑得 116/116 全配对。完整命令见 README 任务一。
+`/ball/detection` 由检测节点发布，顺序必须是：检测链路先起（defer_play:=true 让播放器
+等着）-> 起录包并等 `Subscribed to topic '/ball/detection'` -> 手动 ros2 bag play
+（0.25 倍速单次，--delay 2 留 DDS 匹配余量）。链路后起录包等不到话题；见 Subscribed
+立刻放流则丢开头帧（实测 0~4 帧）。按此顺序干净环境复跑 116/116 全配对。完整命令见 README 任务一。
 
 ## 回放核对（compare_replay.py，参考录包 vs 重生成包）
 - 按时间戳配对成功：116 帧

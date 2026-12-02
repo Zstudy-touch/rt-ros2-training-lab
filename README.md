@@ -24,36 +24,44 @@ source ros2_ws/install/setup.bash
 ros2 launch ball_vision ball_pipeline.launch.py video:="$PWD/assets/clip_a.mp4"
 ```
 
-回放模式分三步做，关键是**录包订阅就绪之后才开始放流**：
+回放模式分四步做，顺序不能反：**检测链路先起来 → 录包订阅上 /ball/detection → 才开始放流**。
+`/ball/detection` 是检测节点发布的，链路不起来录包就没有话题可订阅，会一直等下去；
+反过来先放流，订阅没就绪的帧又录不进重算录包（1 倍速时曾丢过前 48 帧）。
 
 ```bash
-# 第 1 步：先起录包（只录重生成的检测结果）
-ros2 bag record -s mcap -o runs/replay_results /ball/detection
-
-# 第 2 步：等录包就绪。录包日志出现下面这行才允许放流：
-#   Subscribed to topic '/ball/detection'
-# 就绪前放流的帧录不进去——1 倍速时曾因此丢过前 48 帧。
-
-# 第 3 步：录包就绪后，在另一个终端单次回放（0.25 倍速、不循环）
+# 第 1 步：先起检测链路（detector / preview）。defer_play 让播放器等着，此时没有供图者
 ros2 launch ball_vision ball_pipeline.launch.py \
-  bag:="$PWD/assets/reference_bag" rate:=0.25 loop:=false use_live_age:=false
+  bag:="$PWD/assets/reference_bag" defer_play:=true use_live_age:=false
 
-# 第 4 步：回放结束（bag play 退出）后 Ctrl+C 停录包，再比对
+# 第 2 步：另一个终端起录包（只录重生成的检测结果）
+ros2 bag record -s mcap -o runs/replay_results /ball/detection
+# 等录包日志出现这行才允许继续：
+#   Subscribed to topic '/ball/detection'
+
+# 第 3 步：订阅就绪后，第三个终端开始供图（0.25 倍速、单次，不循环，延迟 2 秒起播）
+ros2 bag play "$PWD/assets/reference_bag" --topics /camera/image_raw --rate 0.25 --delay 2
+
+# 第 4 步：bag play 退出即播完。回第 2 步终端 Ctrl+C 停录包、第 1 步 Ctrl+C 停链路，再比对
 python3 ros2_ws/scripts/compare_replay.py assets/reference_bag runs/replay_results
 ```
 
-用 0.25 倍速单次回放的原因：倍率低一点留出录包写盘余量，`loop:=false` 保证每帧只发一次、时间戳不重复。按这个时序复跑，重算录包 116 条与参考录包 116/116 全配对。
+用 0.25 倍速单次回放的原因：倍率低一点留出录包写盘余量，不循环保证每帧只发一次、时间戳不重复。
+第 2 步的 `Subscribed` 只说明录包建了订阅，DDS 端到端匹配还要一瞬，所以第 3 步带 `--delay 2`
+留匹配余量——不带的话开头帧会丢（实测丢过 0~4 帧）。按这个时序复跑，重算录包 116 条与参考录包 116/116 全配对。
 
 **配置**：两路共用 `config/debug.yaml`（或 `competition.yaml`），共用同一个 detector 节点。
-回放模式 `use_live_age=false`（历史时间戳不参与实时年龄判定）；launch 内置 `--delay 2` 作订阅握手保底，但它不能代替第 2 步的就绪判断。
+回放模式 `use_live_age=false`（历史时间戳不参与实时年龄判定）。
+`defer_play:=true` 时 launch 不起 `ros2 bag play`，供图由第 3 步手动开始；不加该参数时
+launch 自动放流并带 `--delay 2` 作订阅握手保底，但那条路只适合快速冒烟，正式核对用上面四步。
 
 **结果文件**
 - 链路图（graphviz 原生渲染）：`runs/task01/native/video_graph.png / replay_graph.png`
 - 三帧证据（detector 自己发布的 debug 图）：`runs/task01/native/frame_080.png / frame_094.png / frame_104.png`
 - 三帧检测消息原文：`runs/task01/native/three_frames_native.txt`
-- 回放核对：`runs/task01/compare_replay3.txt`（重算录包 `runs/task01/replay_results`，录包就绪日志 `runs/task01/record3.log`）
+- 回放核对：`runs/task01/compare_replay4.txt`（重算录包 `runs/task01/replay_results`）
+- 订阅就绪与播放时序输出：`runs/task01/order_check.txt`（录包 Subscribed 行 + 比对输出）
 
-**结论**：按上述时序 116 帧全部按时间戳配对成功，未配对 0，空/非空不一致 0，最大坐标差 0 px。
+**结论**：按上述顺序 116 帧全部按时间戳配对成功，未配对 0，空/非空不一致 0，最大坐标差 0 px。
 第 80 帧 1 个检测（球可见）、第 94 帧检测消息存在但 `detections` 为空（完全出画）、第 104 帧 1 个检测（重新入画）。
 
 ## 任务二　参数配置错误的检测与诊断
